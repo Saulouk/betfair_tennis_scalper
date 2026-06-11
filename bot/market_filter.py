@@ -10,6 +10,7 @@ import logging
 from .config import Config
 from .models import MarketState, MarketStatus, ScoreState
 from .ticks import spread_in_ticks
+from .tournament import is_itf_tournament
 
 log = logging.getLogger(__name__)
 
@@ -79,21 +80,27 @@ class MarketFilter:
         if not self._is_allowed_tournament(score.tournament):
             return self._reject(market.market_id, "tournament_not_allowed")
 
-        # Require real TA serve data for both players — no trading on defaults
+        # Require serve data for both players (TA or surface defaults)
         if score.player1_serve_pct < 0.01 or score.player2_serve_pct < 0.01:
             return self._reject(market.market_id, "missing_serve_data")
 
-        # Only trade matches tracked from the start — no mid-match joins
-        # without full hold/break history
-        if not score.tracked_from_start:
+        # Require full or reconstructed hold/break history
+        if not score.tracked_from_start and not score.history_reconstructed:
             return self._reject(market.market_id, "joined_mid_match")
 
         # Require minimum service games so in-match adjustments have data
         total_svc = score.player1_service_games + score.player2_service_games
-        if total_svc < self.config.min_service_games:
+        min_games = self._min_service_games(score.tournament)
+        if total_svc < min_games:
             return self._reject(market.market_id, "too_few_service_games")
 
         return True, ""
+
+    def _min_service_games(self, tournament: str) -> int:
+        """ITF matches need fewer service games; use tighter edge elsewhere."""
+        if is_itf_tournament(tournament):
+            return max(4, self.config.min_service_games - 4)
+        return self.config.min_service_games
 
     def _is_allowed_tournament(self, tournament: str) -> bool:
         tournament_lower = tournament.lower()

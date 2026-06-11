@@ -32,10 +32,14 @@ class BetfairStream:
         config: Config,
         session_token: str,
         on_market_update: Callable[[str, MarketState], Coroutine] | None = None,
+        on_disconnect: Callable[[], Coroutine] | None = None,
+        on_reconnect: Callable[[], Coroutine] | None = None,
     ) -> None:
         self.config = config
         self._session_token = session_token
         self._on_market_update = on_market_update
+        self._on_disconnect = on_disconnect
+        self._on_reconnect = on_reconnect
 
         self._reader: Optional[asyncio.StreamReader] = None
         self._writer: Optional[asyncio.StreamWriter] = None
@@ -60,20 +64,26 @@ class BetfairStream:
         self._running = True
         while self._running:
             try:
+                was_reconnect = self._reconnect_count > 0
                 await self._connect()
                 await self._authenticate()
                 await self._subscribe()
                 self._connected = True
                 self._reconnect_count = 0
                 log.info("Betfair stream connected and subscribed")
+                if was_reconnect and self._on_reconnect:
+                    await self._on_reconnect()
                 await self._read_loop()
             except Exception as e:
+                was_connected = self._connected
                 self._connected = False
                 self._reconnect_count += 1
                 log.error(
                     "Stream error (reconnect #%d): %s",
                     self._reconnect_count, e,
                 )
+                if was_connected and self._on_disconnect:
+                    await self._on_disconnect()
                 await self._close_connection()
                 if self._running:
                     await asyncio.sleep(RECONNECT_DELAY)
@@ -170,10 +180,14 @@ class BetfairStream:
                 )
             except asyncio.TimeoutError:
                 log.warning("Stream heartbeat timeout — reconnecting")
+                if self._on_disconnect:
+                    await self._on_disconnect()
                 break
 
             if not line:
                 log.warning("Stream EOF — reconnecting")
+                if self._on_disconnect:
+                    await self._on_disconnect()
                 break
 
             self._last_message_time = time.time()
@@ -258,15 +272,6 @@ class BetfairStream:
 
 
 class PaperBetfairStream(BetfairStream):
-    """Stub stream for paper trading — does nothing, markets fed externally."""
+    """Deprecated alias — paper mode uses the real BetfairStream."""
 
-    async def start(self) -> None:
-        self._running = True
-        self._connected = True
-        log.info("Paper stream started — waiting for external market data")
-        while self._running:
-            await asyncio.sleep(1)
-
-    async def stop(self) -> None:
-        self._running = False
-        self._connected = False
+    pass

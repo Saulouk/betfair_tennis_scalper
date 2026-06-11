@@ -124,6 +124,7 @@ async def main():
     all_edges: list[float] = []
     # Per-match tracking for edge over time
     match_history: dict[str, list[dict]] = {}
+    prev_point_scores: dict[str, tuple[int, int]] = {}
 
     while not shutdown.is_set():
         try:
@@ -202,7 +203,7 @@ async def main():
                         continue
                     if state.player1_serve_pct < 0.01 or state.player2_serve_pct < 0.01:
                         continue
-                    if not state.tracked_from_start:
+                    if not state.tracked_from_start and not state.history_reconstructed:
                         skipped_mid_match += 1
                         continue
 
@@ -253,8 +254,14 @@ async def main():
                         state.player2_recent_holds,
                     )
 
+                    prev_pts = prev_point_scores.get(mid)
+                    score_changed = prev_pts is not None and prev_pts != state.point_score
+                    prev_point_scores[mid] = state.point_score
+
                     record = {
                         "ts": datetime.now(timezone.utc).isoformat(),
+                        "timestamp": time.time(),
+                        "score_changed": score_changed,
                         "match_id": mid,
                         "tournament": state.tournament,
                         "surface": state.surface,

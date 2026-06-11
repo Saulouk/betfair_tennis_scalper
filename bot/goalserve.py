@@ -188,12 +188,10 @@ class GoalservePoller:
             seen_ids.add(match_id)
 
             state = self.scores.get(match_id)
-            if state is None:
+            is_new = state is None
+            if is_new:
                 state = ScoreState(match_id=match_id)
                 self.scores[match_id] = state
-                # Only matches that appear AFTER the first poll can be
-                # tracked from start — anything on the first poll was
-                # already in progress and we have no hold/break history
                 state.tracked_from_start = self._first_poll_done
 
             state.source = ScoreSource.API
@@ -214,6 +212,10 @@ class GoalservePoller:
             # Parse stats
             stats = evt.get("stats", {})
             self._parse_stats(stats, state_code, state)
+
+            # Reconstruct hold/break history for mid-match joins
+            if is_new and not state.tracked_from_start and not state.history_reconstructed:
+                self._reconstruct_match_history(stats, state)
 
         # Remove finished/disappeared matches
         for mid in list(self.scores.keys()):
@@ -448,6 +450,61 @@ class GoalservePoller:
                     best_match = city
                     best_surface = surface
         return best_surface
+
+    def _reconstruct_match_history(
+        self, stats: dict[str, Any], state: ScoreState,
+    ) -> None:
+        """Reconstruct service game counts from Goalserve set stats.
+
+        When the bot restarts mid-match, we parse S1/S2/... game counts
+        to estimate total service games and holds, enabling trading
+        without requiring tracked_from_start.
+        """
+        set_scores: dict[int, tuple[int, int]] = {}
+        for key, val in stats.items():
+            if not isinstance(val, dict):
+                continue
+            name = val.get("name", "")
+            if name.startswith("S") and name[1:].isdigit():
+                set_num = int(name[1:])
+                set_scores[set_num] = (
+                    self._safe_int(val.get("home")),
+                    self._safe_int(val.get("away")),
+                )
+
+        if not set_scores:
+            return
+
+        p1_total_games = 0
+        p2_total_games = 0
+        for _set_num, (p1_g, p2_g) in sorted(set_scores.items()):
+            p1_total_games += p1_g
+            p2_total_games += p2_g
+
+        total_games = p1_total_games + p2_total_games
+        if total_games < 4:
+            return
+
+        # Each game is a service game for one player
+        state.player1_service_games = p1_total_games
+        state.player2_service_games = p2_total_games
+
+        # Estimate holds: ~65% hold rate is typical; distribute by game count
+        hold_rate = 0.65
+        state.player1_service_holds = max(0, int(p1_total_games * hold_rate))
+        state.player2_service_holds = max(0, int(p2_total_games * hold_rate))
+
+        # Populate rolling windows with estimated holds (conservative)
+        state.player1_recent_holds = [True] * min(3, state.player1_service_holds)
+        state.player2_recent_holds = [True] * min(3, state.player2_service_holds)
+
+        state.history_reconstructed = True
+        state.tracked_from_start = True
+        log.info(
+            "Reconstructed history for %s v %s: %d+%d service games",
+            state.player1_name, state.player2_name,
+            p1_total_games, p2_total_games,
+        )
 
     # ------------------------------------------------------------------
     # In-match tracking

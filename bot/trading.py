@@ -25,6 +25,7 @@ from .probability import calculate_model_odds, calculate_player1_win_prob
 from .risk import RiskManager
 from .signal_logger import SignalLogger
 from .ticks import nearest_tick
+from .tournament import is_itf_tournament
 
 log = logging.getLogger(__name__)
 
@@ -137,10 +138,15 @@ class TradingEngine:
             return
 
         # Reject suspiciously large edges — model likely wrong, not the market
-        if edge > self.config.max_edge:
+        max_edge = self.config.max_edge
+        if is_itf_tournament(score.tournament):
+            total_svc = score.player1_service_games + score.player2_service_games
+            if total_svc < self.config.min_service_games:
+                max_edge = self.config.itf_max_edge
+        if edge > max_edge:
             log.debug(
                 "Edge too large (%.1f%% > %.1f%%), skipping %s — model=%.2f market=%.2f",
-                edge * 100, self.config.max_edge * 100,
+                edge * 100, max_edge * 100,
                 score.player1_name, p1_model_odds, market_odds,
             )
             return
@@ -164,13 +170,16 @@ class TradingEngine:
 
         # Step 7: Risk manager checks
         is_inference = score.source == ScoreSource.INFERENCE
-        stake = self.risk.calculate_stake(is_inference)
+        stake = self.risk.calculate_stake(
+            is_inference=is_inference,
+            uses_default_serve=score.uses_default_serve_data,
+        )
 
-        # Check minimum net profit
+        # Check minimum net profit (lower floor in paper mode)
         gross = stake * abs(entry_price - p1_model_odds) / p1_model_odds
         commission = gross * self.config.commission_rate
         net = gross - commission
-        if net < self.config.min_net_profit:
+        if net < self.config.effective_min_net_profit(stake):
             return
 
         approved, reject_reason = self.risk.check_trade(

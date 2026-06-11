@@ -19,6 +19,7 @@ import signal
 import sys
 from datetime import datetime, timezone
 
+from .alert_log import alert_buffer
 from .alerts import AlertSystem
 from .betfair_client import BetfairClient, PaperBetfairClient
 from .config import Config
@@ -31,7 +32,8 @@ from .positions import PositionTracker
 from .signal_logger import SignalLogger
 from .risk import RiskManager
 from .serve_stats import ServeStatsLoader
-from .stream import BetfairStream, PaperBetfairStream
+from .state_publisher import BotStatePublisher
+from .stream import BetfairStream
 from .trading import TradingEngine
 
 logging.basicConfig(
@@ -60,6 +62,7 @@ class Bot:
         self.engine: TradingEngine
         self.trade_logger: TradeLogger
         self.alerts: AlertSystem
+        self.state_publisher: BotStatePublisher
 
     async def start(self) -> None:
         log.info("Starting bot in %s mode", self.config.env)
@@ -112,25 +115,25 @@ class Bot:
         except Exception as e:
             log.warning("Could not fetch account balance: %s", e)
 
-        # Create stream
-        if self.config.is_paper:
-            self.stream = PaperBetfairStream(
-                self.config,
-                self.client.session_token,
-                on_market_update=self._on_market_update,
-            )
-        else:
-            self.stream = BetfairStream(
-                self.config,
-                self.client.session_token,
-                on_market_update=self._on_market_update,
-            )
+        # Real Betfair stream in all modes — paper only simulates order placement
+        self.stream = BetfairStream(
+            self.config,
+            self.client.session_token,
+            on_market_update=self._on_market_update,
+            on_disconnect=self._on_stream_disconnect,
+            on_reconnect=self._on_stream_reconnect,
+        )
+        if isinstance(self.client, PaperBetfairClient):
+            self.client.set_markets(self.stream.markets)
+
+        self.state_publisher = BotStatePublisher(self)
 
         # Launch concurrent tasks
         tasks = [
             asyncio.create_task(self.stream.start(), name="stream"),
             asyncio.create_task(self.goalserve.start(), name="goalserve"),
             asyncio.create_task(self.serve_stats.start(), name="serve_stats"),
+            asyncio.create_task(self.state_publisher.start(), name="state_pub"),
             asyncio.create_task(self._match_mapper_loop(), name="matcher"),
             asyncio.create_task(self._position_monitor_loop(), name="pos_monitor"),
             asyncio.create_task(self._eod_loop(), name="eod"),
@@ -158,6 +161,7 @@ class Bot:
             for mid, pnl in results:
                 log.info("Shutdown close: %s → £%.2f", mid, pnl)
 
+        self.state_publisher.stop()
         await self.stream.stop()
         await self.goalserve.stop()
         await self.serve_stats.stop()
@@ -184,8 +188,29 @@ class Bot:
             p2 = self.serve_stats.get_serve_pct(
                 state.player2_name, state.surface,
             )
-            state.player1_serve_pct = p1 if p1 is not None else 0.0
-            state.player2_serve_pct = p2 if p2 is not None else 0.0
+            if p1 is not None:
+                state.player1_serve_pct = p1
+                state.player1_serve_is_default = False
+            elif state.player1_name:
+                state.player1_serve_pct = self.config.surface_defaults.get(
+                    state.surface, 0.58,
+                )
+                state.player1_serve_is_default = True
+            else:
+                state.player1_serve_pct = 0.0
+                state.player1_serve_is_default = False
+
+            if p2 is not None:
+                state.player2_serve_pct = p2
+                state.player2_serve_is_default = False
+            elif state.player2_name:
+                state.player2_serve_pct = self.config.surface_defaults.get(
+                    state.surface, 0.58,
+                )
+                state.player2_serve_is_default = True
+            else:
+                state.player2_serve_pct = 0.0
+                state.player2_serve_is_default = False
 
             # Return win %
             r1 = self.serve_stats.get_return_pct(
@@ -219,7 +244,20 @@ class Bot:
         await self.trade_logger.log_trade(pos, exit_odds, net_profit, reason)
 
     async def _on_alert(self, level: str, message: str) -> None:
+        alert_buffer.add(level, message, source="bot")
         await self.alerts.send(level, message)
+
+    async def _on_stream_disconnect(self) -> None:
+        msg = "Betfair stream disconnected — reconnecting"
+        log.warning(msg)
+        alert_buffer.add("warning", msg, source="stream")
+        await self.alerts.send("warning", msg)
+
+    async def _on_stream_reconnect(self) -> None:
+        msg = "Betfair stream reconnected"
+        log.info(msg)
+        alert_buffer.add("info", msg, source="stream")
+        await self.alerts.send("info", msg)
 
     # ------------------------------------------------------------------
     # Background loops

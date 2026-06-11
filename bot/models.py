@@ -46,8 +46,10 @@ class ScoreState:
     set_score: tuple[int, int] = (0, 0)  # (player1_sets, player2_sets)
     best_of: int = 3
     surface: str = "hard"
-    player1_serve_pct: float = 0.0  # 0.0 = no TA data
-    player2_serve_pct: float = 0.0  # 0.0 = no TA data
+    player1_serve_pct: float = 0.0  # 0.0 = no data yet
+    player2_serve_pct: float = 0.0  # 0.0 = no data yet
+    player1_serve_is_default: bool = False  # True when using surface_defaults
+    player2_serve_is_default: bool = False
     player1_return_pct: float = 0.0  # 0.0 = no TA data
     player2_return_pct: float = 0.0  # 0.0 = no TA data
     last_updated: float = 0.0
@@ -90,6 +92,8 @@ class ScoreState:
     player2_elo: float = 0.0
     # True if we've tracked this match from the start (first seen at 0-0 0-0)
     tracked_from_start: bool = False
+    # True when hold/break history was reconstructed from Goalserve stats
+    history_reconstructed: bool = False
     # Previous state for detecting game transitions
     _prev_game_score: tuple[int, int] = (0, 0)
     _prev_set_score: tuple[int, int] = (0, 0)
@@ -122,6 +126,10 @@ class ScoreState:
             return self.player1_selection_id
         return self.player2_selection_id
 
+    @property
+    def uses_default_serve_data(self) -> bool:
+        return self.player1_serve_is_default or self.player2_serve_is_default
+
 
 @dataclass
 class MarketState:
@@ -153,6 +161,8 @@ class Position:
     selection_id: int = 0
     side: Side = Side.BACK
     entry_odds: float = 0.0
+    signal_price: float = 0.0  # limit price before fill
+    fill_price: float = 0.0  # actual matched price
     stake: float = 0.0
     entry_time: float = field(default_factory=time.time)
     model_odds_at_entry: float = 0.0
@@ -184,6 +194,9 @@ class TradeLog:
     surface: str = ""
     side: str = ""
     entry_odds: float = 0.0
+    signal_price: float = 0.0
+    fill_price: float = 0.0
+    slippage_ticks: int = 0
     exit_odds: float = 0.0
     stake: float = 0.0
     gross_profit: float = 0.0

@@ -1,0 +1,4 @@
+{"net_profit": 0.45, "gross_profit": 0.47, "edge_pct": 7.2, "paper_trade": true, "exit_reason": "target_reached"}
+{"net_profit": 0.52, "gross_profit": 0.55, "edge_pct": 8.1, "paper_trade": true, "exit_reason": "target_reached"}
+{"net_profit": -0.30, "gross_profit": -0.28, "edge_pct": 6.5, "paper_trade": true, "exit_reason": "stop_loss"}
+{"net_profit": 0.38, "gross_profit": 0.40, "edge_pct": 6.8, "paper_trade": true, "exit_reason": "edge_gone"}

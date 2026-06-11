@@ -12,3 +12,22 @@ dependencies = [
 
 [project.scripts]
 scalper = "bot.main:main"
+monitor = "monitor.server:main"
+
+[tool.setuptools.packages.find]
+include = ["bot*", "monitor*"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+]
+monitor = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "httpx>=0.27",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
