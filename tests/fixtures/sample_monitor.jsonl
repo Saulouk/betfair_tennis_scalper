@@ -1,0 +1,9 @@
+{"match_id": "m1", "timestamp": 1000, "edge_pct": 2.0, "score_changed": false}
+{"match_id": "m1", "timestamp": 1010, "edge_pct": 8.0, "score_changed": true}
+{"match_id": "m1", "timestamp": 1020, "edge_pct": 7.0, "score_changed": false}
+{"match_id": "m1", "timestamp": 1050, "edge_pct": 3.0, "score_changed": false}
+{"match_id": "m1", "timestamp": 1080, "edge_pct": 1.0, "score_changed": false}
+{"match_id": "m2", "timestamp": 2000, "edge_pct": 1.0, "score_changed": false}
+{"match_id": "m2", "timestamp": 2010, "edge_pct": 9.0, "score_changed": true}
+{"match_id": "m2", "timestamp": 2060, "edge_pct": 4.0, "score_changed": false}
+{"match_id": "m2", "timestamp": 2120, "edge_pct": 16.0, "score_changed": false}

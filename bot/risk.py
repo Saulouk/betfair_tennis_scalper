@@ -60,7 +60,11 @@ class RiskManager:
     def is_win_rate_recovered(self) -> bool:
         return self.win_rate >= 0.45
 
-    def calculate_stake(self, is_inference: bool = False) -> float:
+    def calculate_stake(
+        self,
+        is_inference: bool = False,
+        uses_default_serve: bool = False,
+    ) -> float:
         """Calculate stake for next trade."""
         base = self.float_balance * self.config.stake_pct
         stake = min(base, self.config.phase_max_stake)
@@ -69,6 +73,8 @@ class RiskManager:
             stake *= 0.5
         if is_inference:
             stake *= self.config.goalserve_fallback_stake_pct
+        if uses_default_serve:
+            stake *= self.config.default_serve_stake_pct
 
         return round(max(0.01, stake), 2)
 

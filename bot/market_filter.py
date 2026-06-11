@@ -79,7 +79,7 @@ class MarketFilter:
         if not self._is_allowed_tournament(score.tournament):
             return self._reject(market.market_id, "tournament_not_allowed")
 
-        # Require real TA serve data for both players — no trading on defaults
+        # Require serve data for both players (TA or surface defaults)
         if score.player1_serve_pct < 0.01 or score.player2_serve_pct < 0.01:
             return self._reject(market.market_id, "missing_serve_data")
 

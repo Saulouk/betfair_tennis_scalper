@@ -11,18 +11,29 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _env_required(key: str, default: str = "") -> str:
+    """Read env var; required in live mode, optional with default in paper."""
+    env = os.environ.get("ENV", "paper")
+    value = os.environ.get(key, default)
+    if not value and env != "paper":
+        raise KeyError(key)
+    return value
+
+
 @dataclass(frozen=True)
 class Config:
-    # Betfair credentials
-    betfair_username: str = field(default_factory=lambda: os.environ["BETFAIR_USERNAME"])
-    betfair_password: str = field(default_factory=lambda: os.environ["BETFAIR_PASSWORD"])
-    betfair_app_key: str = field(default_factory=lambda: os.environ["BETFAIR_APP_KEY"])
+    # Betfair credentials (required for live; needed in paper for stream + catalogue)
+    betfair_username: str = field(default_factory=lambda: _env_required("BETFAIR_USERNAME"))
+    betfair_password: str = field(default_factory=lambda: _env_required("BETFAIR_PASSWORD"))
+    betfair_app_key: str = field(default_factory=lambda: _env_required("BETFAIR_APP_KEY"))
     betfair_certs_path: Path = field(
         default_factory=lambda: Path(os.environ.get("BETFAIR_CERTS_PATH", "./certs"))
     )
 
     # Goalserve
-    goalserve_api_key: str = field(default_factory=lambda: os.environ["GOALSERVE_API_KEY"])
+    goalserve_api_key: str = field(
+        default_factory=lambda: _env_required("GOALSERVE_API_KEY")
+    )
 
     # Alerts
     alert_webhook_url: str = field(
@@ -35,8 +46,11 @@ class Config:
     # --- Trading constants ---
     min_edge: float = 0.06  # 6%
     max_edge: float = 0.15  # 15% — reject trades where model wildly disagrees with market
-    min_net_profit: float = 0.38  # £0.38
+    min_net_profit: float = 0.38  # £0.38 live floor
+    paper_min_net_profit: float = 0.01  # allow validation trades in paper mode
     commission_rate: float = 0.05  # 5%
+    paper_slippage_ticks: int = 1  # simulated adverse slippage per paper fill
+    default_serve_stake_pct: float = 0.50  # halve stake when using surface defaults
     min_odds: float = 1.15
     max_odds: float = 4.00
     stop_loss_ticks: int = 4
@@ -123,6 +137,24 @@ class Config:
     @property
     def is_paper(self) -> bool:
         return self.env == "paper"
+
+    def effective_min_net_profit(self, stake: float) -> float:
+        """Minimum expected net profit for a trade at the given stake.
+
+        Paper mode uses a low floor so £2 validation stakes can generate signals.
+        Live mode keeps the £0.38 floor (requires stake >= ~£7 at 6% min edge).
+        """
+        if self.is_paper:
+            return self.paper_min_net_profit
+        return self.min_net_profit
+
+    def min_stake_for_live_profit(self) -> float:
+        """Stake needed to clear min_net_profit at min_edge with max_edge cap."""
+        # net ≈ stake * min_edge * (1 - commission_rate)
+        denom = self.min_edge * (1 - self.commission_rate)
+        if denom <= 0:
+            return self.min_net_profit
+        return round(self.min_net_profit / denom + 0.01, 2)
 
     @property
     def cert_file(self) -> Path:

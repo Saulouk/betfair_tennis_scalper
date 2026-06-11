@@ -6,7 +6,7 @@ The bot never predicts match outcomes. It identifies when the crowd has misprice
 
 ## How It Works
 
-1. **Goalserve** provides live point-by-point scores every 5 seconds
+1. **Goalserve** provides live point-by-point scores every 1 second
 2. A **four-layer Markov chain** (point > game > set > match) calculates the true win probability
 3. **Betfair Streaming API** delivers real-time odds
 4. When market odds diverge from model odds by >6%, the bot places a trade
@@ -15,9 +15,11 @@ The bot never predicts match outcomes. It identifies when the crowd has misprice
 ## Project Structure
 
 ```
-betfair_bot/
 ├── pyproject.toml
 ├── .env.example
+├── docs/                   # Go-live criteria and validation docs
+├── scripts/                # Validation and benchmark tools
+├── tests/                  # Unit tests
 ├── certs/                  # Betfair SSL certificates (gitignored)
 ├── data/                   # Serve stats cache
 ├── logs/                   # Daily summaries
@@ -116,9 +118,19 @@ python3 -m bot.main
 
 ## Paper Trading
 
-Set `ENV=paper` in `.env`. All logic runs identically to live mode but no real orders are placed. Fills are simulated at signal price. Every trade is logged to `trades.jsonl`.
+Set `ENV=paper` in `.env`. Paper mode uses the **real Betfair stream and market catalogue** but simulates order placement with 1-tick adverse slippage and liquidity caps. Every trade is logged to `trades.jsonl`.
 
-Run paper mode for a minimum of 48 hours before deploying live capital.
+Betfair credentials are still required in paper mode (for stream + match mapping). The `GOALSERVE_API_KEY` is also required.
+
+Run paper mode for a minimum of 48 hours before deploying live capital. See `docs/GO_LIVE_CRITERIA.md` for pass thresholds.
+
+```bash
+# Analyze paper results
+python3 scripts/analyze_validation.py --go-live-check
+
+# Benchmark Goalserve cost vs edge
+python3 scripts/benchmark_goalserve_latency.py data/model_monitor.jsonl
+```
 
 ## Stake Phases
 
@@ -126,8 +138,8 @@ Only increase `phase_max_stake` in `config.py` after two consecutive profitable 
 
 | Phase | Max Stake |
 |---|---|
-| Paper trading | £2 (simulated) |
-| Week 2 (micro-stakes) | £10 |
+| Paper trading | £2 (simulated; lower min-profit floor) |
+| Week 2 (micro-stakes) | £10 (minimum for £0.38 net at 6% edge) |
 | Week 3-4 | £20 |
 | Month 2+ | £50 |
 

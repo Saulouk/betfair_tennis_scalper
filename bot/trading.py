@@ -164,13 +164,16 @@ class TradingEngine:
 
         # Step 7: Risk manager checks
         is_inference = score.source == ScoreSource.INFERENCE
-        stake = self.risk.calculate_stake(is_inference)
+        stake = self.risk.calculate_stake(
+            is_inference=is_inference,
+            uses_default_serve=score.uses_default_serve_data,
+        )
 
-        # Check minimum net profit
+        # Check minimum net profit (lower floor in paper mode)
         gross = stake * abs(entry_price - p1_model_odds) / p1_model_odds
         commission = gross * self.config.commission_rate
         net = gross - commission
-        if net < self.config.min_net_profit:
+        if net < self.config.effective_min_net_profit(stake):
             return
 
         approved, reject_reason = self.risk.check_trade(
