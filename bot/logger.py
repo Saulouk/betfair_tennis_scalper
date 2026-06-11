@@ -1,6 +1,6 @@
 """Trade logger and daily metrics.
 
-Every trade → trades.jsonl. Daily summary at 00:00 UTC.
+Every trade → trades.jsonl + SQLite. Daily summary at 00:00 UTC.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import ExitReason, Position, ScoreSource, TradeLog
+from .trade_store import TradeStore
 
 log = logging.getLogger(__name__)
 
@@ -19,10 +20,11 @@ TRADES_FILE = Path("trades.jsonl")
 
 
 class TradeLogger:
-    """Writes every trade to trades.jsonl and computes daily metrics."""
+    """Writes every trade to trades.jsonl, SQLite, and computes daily metrics."""
 
     def __init__(self, paper_mode: bool = True) -> None:
         self.paper_mode = paper_mode
+        self._store = TradeStore()
 
         # Daily counters
         self.daily_trades: list[TradeLog] = []
@@ -79,10 +81,11 @@ class TradeLogger:
             paper_trade=self.paper_mode,
         )
 
-        # Write to file
+        # Write to JSONL and SQLite
         try:
             with open(TRADES_FILE, "a") as f:
                 f.write(json.dumps(entry.__dict__) + "\n")
+            self._store.insert_trade(entry)
         except Exception as e:
             log.error("Failed to write trade log: %s", e)
 
