@@ -92,6 +92,8 @@ class ScoreState:
     player2_elo: float = 0.0
     # True if we've tracked this match from the start (first seen at 0-0 0-0)
     tracked_from_start: bool = False
+    # True when hold/break history was reconstructed from Goalserve stats
+    history_reconstructed: bool = False
     # Previous state for detecting game transitions
     _prev_game_score: tuple[int, int] = (0, 0)
     _prev_set_score: tuple[int, int] = (0, 0)

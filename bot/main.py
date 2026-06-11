@@ -31,6 +31,7 @@ from .positions import PositionTracker
 from .signal_logger import SignalLogger
 from .risk import RiskManager
 from .serve_stats import ServeStatsLoader
+from .state_publisher import BotStatePublisher
 from .stream import BetfairStream
 from .trading import TradingEngine
 
@@ -60,6 +61,7 @@ class Bot:
         self.engine: TradingEngine
         self.trade_logger: TradeLogger
         self.alerts: AlertSystem
+        self.state_publisher: BotStatePublisher
 
     async def start(self) -> None:
         log.info("Starting bot in %s mode", self.config.env)
@@ -121,11 +123,14 @@ class Bot:
         if isinstance(self.client, PaperBetfairClient):
             self.client.set_markets(self.stream.markets)
 
+        self.state_publisher = BotStatePublisher(self)
+
         # Launch concurrent tasks
         tasks = [
             asyncio.create_task(self.stream.start(), name="stream"),
             asyncio.create_task(self.goalserve.start(), name="goalserve"),
             asyncio.create_task(self.serve_stats.start(), name="serve_stats"),
+            asyncio.create_task(self.state_publisher.start(), name="state_pub"),
             asyncio.create_task(self._match_mapper_loop(), name="matcher"),
             asyncio.create_task(self._position_monitor_loop(), name="pos_monitor"),
             asyncio.create_task(self._eod_loop(), name="eod"),
@@ -153,6 +158,7 @@ class Bot:
             for mid, pnl in results:
                 log.info("Shutdown close: %s → £%.2f", mid, pnl)
 
+        self.state_publisher.stop()
         await self.stream.stop()
         await self.goalserve.stop()
         await self.serve_stats.stop()

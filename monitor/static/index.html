@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Betfair Tennis Scalper Monitor</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Betfair Tennis Scalper</h1>
+    <div class="badges" id="header-badges">
+      <span class="badge" id="mode-badge">—</span>
+      <span class="badge" id="stream-badge">Stream: —</span>
+      <span class="badge" id="gs-badge">GS: —</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel full">
+      <h2>Overview</h2>
+      <div class="stats-row" id="overview-stats">
+        <div class="stat"><div class="label">Today P&L</div><div class="value" id="pnl-value">—</div></div>
+        <div class="stat"><div class="label">Win Rate</div><div class="value" id="winrate-value">—</div></div>
+        <div class="stat"><div class="label">Trades</div><div class="value" id="trades-value">—</div></div>
+        <div class="stat"><div class="label">Exposure</div><div class="value" id="exposure-value">—</div></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Open Positions</h2>
+      <div id="positions-list"><p class="empty">No open positions</p></div>
+    </section>
+
+    <section class="panel">
+      <h2>Live Matches</h2>
+      <div id="matches-list"><p class="empty">No live matches</p></div>
+    </section>
+
+    <section class="panel">
+      <h2>Recent Trades</h2>
+      <div id="trades-table"><p class="empty">No trades yet</p></div>
+    </section>
+
+    <section class="panel">
+      <h2>P&L Chart</h2>
+      <canvas id="pnl-chart"></canvas>
+    </section>
+
+    <section class="panel">
+      <h2>Go-Live Progress</h2>
+      <div id="validation-list"><p class="empty">No validation data</p></div>
+    </section>
+
+    <section class="panel">
+      <h2>Rejections (today)</h2>
+      <div id="rejections-list"><p class="empty">No rejection data — start bot for live stats</p></div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

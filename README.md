@@ -132,6 +132,25 @@ python3 scripts/analyze_validation.py --go-live-check
 python3 scripts/benchmark_goalserve_latency.py data/model_monitor.jsonl
 ```
 
+## Web Dashboard
+
+Run the monitor dashboard (separate process, does not affect trading):
+
+```bash
+pip install -e ".[monitor]"
+python3 -m monitor.server --port 8080
+# Access via SSH tunnel: ssh -L 8080:localhost:8080 user@vps
+```
+
+Panels: overview P&L, open positions, live matches, recent trades, go-live progress, rejection breakdown, P&L chart.
+
+With Docker Compose:
+
+```bash
+docker compose up -d bot monitor
+docker compose --profile monitoring up -d model-monitor
+```
+
 ## Stake Phases
 
 Only increase `phase_max_stake` in `config.py` after two consecutive profitable weeks at the current level:
