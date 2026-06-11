@@ -258,15 +258,6 @@ class BetfairStream:
 
 
 class PaperBetfairStream(BetfairStream):
-    """Stub stream for paper trading — does nothing, markets fed externally."""
+    """Deprecated alias — paper mode uses the real BetfairStream."""
 
-    async def start(self) -> None:
-        self._running = True
-        self._connected = True
-        log.info("Paper stream started — waiting for external market data")
-        while self._running:
-            await asyncio.sleep(1)
-
-    async def stop(self) -> None:
-        self._running = False
-        self._connected = False
+    pass

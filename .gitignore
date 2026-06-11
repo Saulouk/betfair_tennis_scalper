@@ -11,3 +11,4 @@ data/serve_stats.json
 .venv/
 .claude
 .pytest_cache
+*.egg-info/

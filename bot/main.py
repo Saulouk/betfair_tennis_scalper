@@ -31,7 +31,7 @@ from .positions import PositionTracker
 from .signal_logger import SignalLogger
 from .risk import RiskManager
 from .serve_stats import ServeStatsLoader
-from .stream import BetfairStream, PaperBetfairStream
+from .stream import BetfairStream
 from .trading import TradingEngine
 
 logging.basicConfig(
@@ -112,19 +112,14 @@ class Bot:
         except Exception as e:
             log.warning("Could not fetch account balance: %s", e)
 
-        # Create stream
-        if self.config.is_paper:
-            self.stream = PaperBetfairStream(
-                self.config,
-                self.client.session_token,
-                on_market_update=self._on_market_update,
-            )
-        else:
-            self.stream = BetfairStream(
-                self.config,
-                self.client.session_token,
-                on_market_update=self._on_market_update,
-            )
+        # Real Betfair stream in all modes — paper only simulates order placement
+        self.stream = BetfairStream(
+            self.config,
+            self.client.session_token,
+            on_market_update=self._on_market_update,
+        )
+        if isinstance(self.client, PaperBetfairClient):
+            self.client.set_markets(self.stream.markets)
 
         # Launch concurrent tasks
         tasks = [
@@ -184,8 +179,29 @@ class Bot:
             p2 = self.serve_stats.get_serve_pct(
                 state.player2_name, state.surface,
             )
-            state.player1_serve_pct = p1 if p1 is not None else 0.0
-            state.player2_serve_pct = p2 if p2 is not None else 0.0
+            if p1 is not None:
+                state.player1_serve_pct = p1
+                state.player1_serve_is_default = False
+            elif state.player1_name:
+                state.player1_serve_pct = self.config.surface_defaults.get(
+                    state.surface, 0.58,
+                )
+                state.player1_serve_is_default = True
+            else:
+                state.player1_serve_pct = 0.0
+                state.player1_serve_is_default = False
+
+            if p2 is not None:
+                state.player2_serve_pct = p2
+                state.player2_serve_is_default = False
+            elif state.player2_name:
+                state.player2_serve_pct = self.config.surface_defaults.get(
+                    state.surface, 0.58,
+                )
+                state.player2_serve_is_default = True
+            else:
+                state.player2_serve_pct = 0.0
+                state.player2_serve_is_default = False
 
             # Return win %
             r1 = self.serve_stats.get_return_pct(

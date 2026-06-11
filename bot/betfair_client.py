@@ -10,6 +10,8 @@ from typing import Any, Optional
 import aiohttp
 
 from .config import Config
+from .models import MarketState
+from .ticks import move_ticks, nearest_tick
 
 log = logging.getLogger(__name__)
 
@@ -262,36 +264,97 @@ class BetfairClient:
 
 
 class PaperBetfairClient(BetfairClient):
-    """Simulated client for paper trading — no real orders placed."""
+    """Paper trading client — real read APIs, simulated order fills with slippage."""
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         self._order_counter = 0
+        self._markets: dict[str, MarketState] = {}
+
+    def set_markets(self, markets: dict[str, MarketState]) -> None:
+        """Wire live market state from the Betfair stream for fill simulation."""
+        self._markets = markets
 
     async def start(self) -> None:
         self._session = aiohttp.ClientSession()
-        self._session_token = "PAPER_SESSION"
-        log.info("Paper trading mode — no real Betfair authentication")
-
-    async def login(self) -> str:
-        self._session_token = "PAPER_SESSION"
-        return self._session_token
+        await self.login()
+        log.info(
+            "Paper trading mode — Betfair read APIs live, orders simulated "
+            "(slippage=%d ticks)",
+            self.config.paper_slippage_ticks,
+        )
 
     async def place_orders(self, market_id: str, instructions: list[dict]) -> dict:
         self._order_counter += 1
         results = []
         for inst in instructions:
+            fill_price, fill_size = self._simulate_fill(market_id, inst)
+            status = "SUCCESS" if fill_size > 0 else "FAILURE"
+            order_status = "EXECUTION_COMPLETE" if fill_size > 0 else "EXECUTABLE"
             results.append({
-                "status": "SUCCESS",
+                "status": status,
                 "instruction": inst,
                 "betId": f"PAPER_{self._order_counter}",
                 "placedDate": "",
-                "averagePriceMatched": inst["limitOrder"]["price"],
-                "sizeMatched": inst["limitOrder"]["size"],
-                "orderStatus": "EXECUTABLE",
+                "averagePriceMatched": fill_price,
+                "sizeMatched": fill_size,
+                "orderStatus": order_status,
             })
-        log.info("PAPER: placed %d orders on %s", len(instructions), market_id)
+        log.info(
+            "PAPER: simulated %d orders on %s (fills=%d)",
+            len(instructions),
+            market_id,
+            sum(1 for r in results if r["sizeMatched"] > 0),
+        )
         return {"status": "SUCCESS", "instructionReports": results}
+
+    def _simulate_fill(
+        self, market_id: str, instruction: dict,
+    ) -> tuple[float, float]:
+        """Simulate a limit/market fill with adverse slippage and liquidity caps."""
+        side = instruction["side"]
+        limit = instruction["limitOrder"]
+        limit_price = limit["price"]
+        size = limit["size"]
+        selection_id = instruction["selectionId"]
+        slip = self.config.paper_slippage_ticks
+
+        market = self._markets.get(market_id)
+        runner = market.runners.get(selection_id) if market else None
+
+        # Market-order style instructions use extreme prices (1000 / 1.01)
+        is_market_style = limit_price >= 100.0 or limit_price <= 1.02
+
+        if runner is None:
+            if is_market_style:
+                return limit_price, 0.0
+            adverse = slip if side == "BACK" else -slip
+            fill_price = nearest_tick(move_ticks(limit_price, adverse))
+            return fill_price, round(size, 2)
+
+        if side == "BACK":
+            best_price = runner.best_back_price
+            available = runner.best_back_size
+            if best_price <= 0:
+                return limit_price, 0.0
+            fill_price = nearest_tick(move_ticks(best_price, slip))
+            if not is_market_style and fill_price > limit_price:
+                return limit_price, 0.0
+        else:
+            best_price = runner.best_lay_price
+            available = runner.best_lay_size
+            if best_price <= 0:
+                return limit_price, 0.0
+            fill_price = nearest_tick(move_ticks(best_price, -slip))
+            if not is_market_style and fill_price < limit_price:
+                return limit_price, 0.0
+
+        if available > 0:
+            fill_size = min(size, available)
+        else:
+            fill_size = size * 0.8
+
+        return fill_price, round(fill_size, 2)
 
     async def cancel_orders(self, market_id: str, instructions: list[dict] | None = None) -> dict:
         log.info("PAPER: cancelled orders on %s", market_id)
@@ -307,13 +370,10 @@ class PaperBetfairClient(BetfairClient):
         return {"clearedOrders": []}
 
     async def get_account_funds(self) -> dict:
-        return {"availableToBetBalance": 1000.0}
-
-    async def list_market_catalogue(self, **kwargs) -> list[dict]:
-        return []
-
-    async def list_market_book(self, market_ids: list[str], **kwargs) -> list[dict]:
-        return []
+        try:
+            return await super().get_account_funds()
+        except Exception:
+            return {"availableToBetBalance": 1000.0}
 
 
 async def _sleep(seconds: float) -> None:
