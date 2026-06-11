@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BACKTEST_SCRIPT = ROOT / "backtest_match.py"
+DOWNLOAD_SCRIPT = ROOT / "scripts" / "download_historical.py"
 MODEL_TAPE = ROOT / "data" / "model_tape.jsonl"
 
 
@@ -65,7 +66,20 @@ def main() -> None:
     parser.add_argument("directory", help="Directory with .bz2 historical files")
     parser.add_argument("--min-matches", type=int, default=1)
     parser.add_argument("--output", default="data/backtest_summary.json")
+    parser.add_argument(
+        "--auto-download",
+        action="store_true",
+        help="Generate historical download manifest before backtesting",
+    )
     args = parser.parse_args()
+
+    if args.auto_download:
+        manifest_cmd = [
+            sys.executable, str(DOWNLOAD_SCRIPT),
+            "--output", "data/historical/manifest.json",
+        ]
+        print("Generating download manifest...")
+        subprocess.run(manifest_cmd, cwd=ROOT, check=False)
 
     directory = Path(args.directory)
     if not directory.exists():

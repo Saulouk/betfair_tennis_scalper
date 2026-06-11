@@ -140,6 +140,22 @@ th { color: var(--muted); font-weight: 500; }
   padding: 0.25rem 0;
 }
 
-#pnl-chart { max-height: 180px; }
+#pnl-chart, #equity-chart, #edge-decay-chart { max-height: 180px; }
+
+.chart-caption { color: var(--muted); font-size: 0.78rem; margin-top: 0.5rem; }
+
+.alert-item {
+  display: grid;
+  grid-template-columns: 4rem 4rem 1fr;
+  gap: 0.5rem;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.8rem;
+}
+
+.alert-time, .alert-source { color: var(--muted); }
+.alert-warning .alert-msg { color: var(--amber); }
+.alert-error .alert-msg, .alert-critical .alert-msg { color: var(--red); }
+.alert-info .alert-msg { color: var(--text); }
 
 .empty { color: var(--muted); font-size: 0.85rem; font-style: italic; }

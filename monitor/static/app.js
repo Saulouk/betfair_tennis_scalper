@@ -1,5 +1,7 @@
 const API = "";
 let pnlChart = null;
+let equityChart = null;
+let edgeDecayChart = null;
 let ws = null;
 
 function edgeClass(pct) {
@@ -181,17 +183,142 @@ function renderPnlChart(series) {
   });
 }
 
+function renderEquityChart(equity) {
+  const ctx = document.getElementById("equity-chart");
+  if (!equity || equity.length === 0) return;
+
+  const labels = equity.map((e, i) => e.timestamp?.slice(11, 16) || `#${i + 1}`);
+  const data = equity.map(e => e.cumulative_pnl);
+
+  if (equityChart) equityChart.destroy();
+  equityChart = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels,
+      datasets: [{
+        label: "Cumulative P&L (£)",
+        data,
+        borderColor: "#4a9fd4",
+        backgroundColor: "rgba(74, 159, 212, 0.1)",
+        fill: true,
+        tension: 0.2,
+      }],
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: "#8b919a", maxTicksLimit: 12 }, grid: { color: "#2a2f38" } },
+        y: { ticks: { color: "#8b919a" }, grid: { color: "#2a2f38" } },
+      },
+    },
+  });
+}
+
+function renderEdgeDecay(data) {
+  const ctx = document.getElementById("edge-decay-chart");
+  const caption = document.getElementById("edge-decay-caption");
+  if (!data || !data.decay || data.decay.length === 0) return;
+
+  const labels = data.decay.map(d => `${d.horizon_seconds}s`);
+  const values = data.decay.map(d => d.pct_still_above_2);
+
+  if (edgeDecayChart) edgeDecayChart.destroy();
+  edgeDecayChart = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels,
+      datasets: [{
+        label: "% still above 2% edge",
+        data: values,
+        borderColor: "#d4a04a",
+        backgroundColor: "rgba(212, 160, 74, 0.1)",
+        fill: true,
+        tension: 0.2,
+      }],
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: "#8b919a" }, grid: { color: "#2a2f38" } },
+        y: {
+          ticks: { color: "#8b919a", callback: v => v + "%" },
+          grid: { color: "#2a2f38" },
+          min: 0,
+          max: 100,
+        },
+      },
+    },
+  });
+
+  caption.textContent = `${data.edge_events || 0} edge events across ${data.matches || 0} matches`;
+}
+
+function renderAlerts(alerts) {
+  const el = document.getElementById("alerts-list");
+  if (!alerts || alerts.length === 0) {
+    el.innerHTML = '<p class="empty">No alerts</p>';
+    return;
+  }
+  el.innerHTML = alerts.slice().reverse().map(a => {
+    const level = a.level || "info";
+    const ts = (a.timestamp || "").slice(11, 19);
+    return `
+      <div class="alert-item alert-${level}">
+        <span class="alert-time">${ts}</span>
+        <span class="alert-source">${a.source || "bot"}</span>
+        <span class="alert-msg">${a.message}</span>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderSlippage(data) {
+  const el = document.getElementById("slippage-stats");
+  const stats = data?.stats || {};
+  if (!stats.total_trades) {
+    el.innerHTML = '<p class="empty">No slippage data</p>';
+    return;
+  }
+  const recent = (data.recent || []).map(t => `
+    <div class="match-card">
+      <div class="match-title">${(t.event_name || "").slice(0, 32)}</div>
+      <div class="match-meta">
+        ${t.side} signal ${Number(t.signal_price || 0).toFixed(2)} → fill ${Number(t.fill_price || 0).toFixed(2)}
+        | ${t.slippage_ticks || 0} ticks
+      </div>
+    </div>
+  `).join("");
+
+  el.innerHTML = `
+    <div class="stats-row">
+      <div class="stat"><div class="label">Avg Slippage</div><div class="value">${stats.avg_slippage_ticks} ticks</div></div>
+      <div class="stat"><div class="label">Max Slippage</div><div class="value">${stats.max_slippage_ticks} ticks</div></div>
+      <div class="stat"><div class="label">With Slippage</div><div class="value">${stats.trades_with_slippage}/${stats.total_trades}</div></div>
+    </div>
+    ${recent || '<p class="empty">No recent slippage events</p>'}
+  `;
+}
+
 async function refreshStatic() {
-  const [summary, trades, validation, pnlChartData] = await Promise.all([
+  const [summary, trades, validation, pnlChartData, edgeDecay, alerts, slippage] = await Promise.all([
     fetchJson("/api/summary/daily"),
     fetchJson("/api/trades?limit=20"),
     fetchJson("/api/validation"),
     fetchJson("/api/pnl/chart?days=30"),
+    fetchJson("/api/edge-decay"),
+    fetchJson("/api/alerts?limit=15"),
+    fetchJson("/api/slippage"),
   ]);
 
   renderTrades(trades.trades);
   renderValidation(validation.go_live);
   renderPnlChart(pnlChartData.series);
+  renderEquityChart(pnlChartData.equity);
+  renderEdgeDecay(edgeDecay);
+  renderAlerts(alerts.alerts);
+  renderSlippage(slippage);
   return { summary, validation };
 }
 
@@ -201,6 +328,9 @@ function applyBotState(state, summary) {
   renderPositions(state.open_positions);
   renderMatches(state.active_matches);
   renderRejections(state.rejections);
+  if (state.recent_alerts) {
+    renderAlerts(state.recent_alerts);
+  }
 }
 
 function connectWebSocket() {

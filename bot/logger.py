@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import ExitReason, Position, ScoreSource, TradeLog
+from .ticks import ticks_between
 from .trade_store import TradeStore
 
 log = logging.getLogger(__name__)
@@ -55,6 +56,10 @@ class TradeLogger:
         commission = max(0, gross) * 0.05
         net = gross - commission
 
+        signal_price = pos.signal_price or pos.entry_odds
+        fill_price = pos.fill_price or pos.entry_odds
+        slippage_ticks = abs(ticks_between(signal_price, fill_price)) if fill_price > 0 else 0
+
         entry = TradeLog(
             timestamp=now.isoformat(),
             trade_id=pos.trade_id,
@@ -65,6 +70,9 @@ class TradeLogger:
             surface=pos.surface,
             side=pos.side.value,
             entry_odds=pos.entry_odds,
+            signal_price=signal_price,
+            fill_price=fill_price,
+            slippage_ticks=slippage_ticks,
             exit_odds=exit_odds,
             stake=pos.stake,
             gross_profit=round(gross, 4),

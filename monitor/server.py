@@ -15,6 +15,8 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from monitor.auth import ApiKeyMiddleware, get_api_key
+from monitor.edge_analysis import compute_edge_decay
 from monitor.validation import (
     analyze_monitor,
     analyze_trades,
@@ -29,9 +31,11 @@ TRADES_JSONL = ROOT / "trades.jsonl"
 TRADES_DB = ROOT / "data" / "trades.db"
 MONITOR_JSONL = ROOT / "data" / "model_monitor.jsonl"
 BOT_STATE = ROOT / "data" / "bot_state.json"
+ALERT_LOG = ROOT / "data" / "alert_log.jsonl"
 LOGS_DIR = ROOT / "logs"
 
 app = FastAPI(title="Betfair Tennis Scalper Monitor", version="1.0.0")
+app.add_middleware(ApiKeyMiddleware)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _ws_clients: list[WebSocket] = []
@@ -62,6 +66,14 @@ def _get_trades(limit: int = 50) -> list[dict]:
     return list(reversed(tail_jsonl(TRADES_JSONL, limit=limit)))
 
 
+def _check_ws_auth(ws: WebSocket) -> bool:
+    api_key = get_api_key()
+    if not api_key:
+        return True
+    provided = ws.headers.get("x-api-key") or ws.query_params.get("key")
+    return provided == api_key
+
+
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
@@ -81,6 +93,7 @@ async def api_status() -> dict[str, Any]:
             "bot_state": _file_mtime(BOT_STATE),
         },
         "mode": bot_state.get("mode", "unknown"),
+        "auth_enabled": bool(get_api_key()),
     }
 
 
@@ -213,16 +226,73 @@ async def api_health() -> dict[str, Any]:
 @app.get("/api/pnl/chart")
 async def api_pnl_chart(days: int = 30) -> dict[str, Any]:
     if not TRADES_DB.exists():
-        return {"series": [], "source": "none"}
+        return {"series": [], "equity": [], "source": "none"}
     try:
         from bot.trade_store import TradeStore
-        return {"series": TradeStore(TRADES_DB).get_daily_pnl_series(days), "source": "sqlite"}
+        store = TradeStore(TRADES_DB)
+        return {
+            "series": store.get_daily_pnl_series(days),
+            "equity": store.get_equity_curve(days),
+            "source": "sqlite",
+        }
     except Exception:
-        return {"series": [], "source": "error"}
+        return {"series": [], "equity": [], "source": "error"}
+
+
+@app.get("/api/edge-decay")
+async def api_edge_decay() -> dict[str, Any]:
+    return compute_edge_decay(MONITOR_JSONL)
+
+
+@app.get("/api/alerts")
+async def api_alerts(limit: int = 20) -> dict[str, Any]:
+    bot_state = _load_bot_state()
+    alerts = bot_state.get("recent_alerts", [])
+    if alerts:
+        return {"alerts": alerts[-limit:], "source": "bot_state"}
+
+    if ALERT_LOG.exists():
+        records = tail_jsonl(ALERT_LOG, limit=limit)
+        return {"alerts": records, "source": "alert_log"}
+
+    return {"alerts": [], "source": "none"}
+
+
+@app.get("/api/slippage")
+async def api_slippage() -> dict[str, Any]:
+    if not TRADES_DB.exists():
+        return {"stats": {}, "recent": [], "source": "none"}
+    try:
+        from bot.trade_store import TradeStore
+        store = TradeStore(TRADES_DB)
+        recent = store.get_recent_trades(20)
+        slip_trades = [
+            {
+                "event_name": t.get("event_name"),
+                "side": t.get("side"),
+                "signal_price": t.get("signal_price"),
+                "fill_price": t.get("fill_price") or t.get("entry_odds"),
+                "slippage_ticks": t.get("slippage_ticks", 0),
+                "timestamp": t.get("timestamp"),
+            }
+            for t in recent
+            if t.get("slippage_ticks", 0) > 0 or t.get("signal_price")
+        ]
+        return {
+            "stats": store.get_slippage_stats(),
+            "recent": slip_trades[:10],
+            "source": "sqlite",
+        }
+    except Exception:
+        return {"stats": {}, "recent": [], "source": "error"}
 
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
+    if not _check_ws_auth(ws):
+        await ws.close(code=1008)
+        return
+
     await ws.accept()
     _ws_clients.append(ws)
     try:

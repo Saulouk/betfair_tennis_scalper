@@ -161,6 +161,8 @@ class Position:
     selection_id: int = 0
     side: Side = Side.BACK
     entry_odds: float = 0.0
+    signal_price: float = 0.0  # limit price before fill
+    fill_price: float = 0.0  # actual matched price
     stake: float = 0.0
     entry_time: float = field(default_factory=time.time)
     model_odds_at_entry: float = 0.0
@@ -192,6 +194,9 @@ class TradeLog:
     surface: str = ""
     side: str = ""
     entry_odds: float = 0.0
+    signal_price: float = 0.0
+    fill_price: float = 0.0
+    slippage_ticks: int = 0
     exit_odds: float = 0.0
     stake: float = 0.0
     gross_profit: float = 0.0

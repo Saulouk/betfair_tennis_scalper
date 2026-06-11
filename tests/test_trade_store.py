@@ -45,3 +45,16 @@ def test_daily_pnl_series(store):
         ))
     series = store.get_daily_pnl_series(30)
     assert len(series) == 3
+
+
+def test_equity_curve(store):
+    for i, net in enumerate([0.5, -0.2, 0.3]):
+        store.insert_trade(TradeLog(
+            timestamp=f"2026-06-11T1{i}:00:00+00:00",
+            trade_id=f"e{i}",
+            net_profit=net,
+            paper_trade=True,
+        ))
+    curve = store.get_equity_curve(30)
+    assert len(curve) == 3
+    assert curve[-1]["cumulative_pnl"] == pytest.approx(0.6, abs=0.01)

@@ -28,59 +28,27 @@ from __future__ import annotations
 import argparse
 import bz2
 import json
-import os
 import sys
 import tarfile
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+
+from bot.backtest_engine import BacktestParams, simulate_trades
 
 MODEL_TAPE_FILE = Path("data/model_tape.jsonl")
 
-# Trading parameters (mirror config.py)
-MIN_EDGE = 0.06         # 6%
-MIN_ODDS = 1.15
-MAX_ODDS = 4.00
-STOP_LOSS_TICKS = 4
-TARGET_PROFIT_TICKS = 3
-MAX_HOLD_SECONDS = 60
-EDGE_GONE_THRESHOLD = 0.02
-COMMISSION_RATE = 0.05
-STAKE = 10.00           # reference stake for P&L calculation
-MIN_NET_PROFIT = 0.00   # no minimum for backtesting — we want to see all signals
-
-
-# -----------------------------------------------------------------------
-# Betfair tick ladder (copied from bot/ticks.py for standalone use)
-# -----------------------------------------------------------------------
-
-def _build_ladder() -> list[float]:
-    bands = [
-        (1.01, 2.00, 0.01), (2.00, 3.00, 0.02), (3.00, 4.00, 0.05),
-        (4.00, 6.00, 0.10), (6.00, 10.00, 0.20), (10.00, 20.00, 0.50),
-        (20.00, 30.00, 1.00),
-    ]
-    ladder: list[float] = []
-    for lo, hi, step in bands:
-        price = lo
-        while price < hi - step / 2:
-            ladder.append(round(price, 2))
-            price += step
-    ladder.append(30.0)
-    return ladder
-
-LADDER = _build_ladder()
-
-import bisect
-
-def tick_index(price: float) -> int:
-    idx = bisect.bisect_left(LADDER, price - 1e-9)
-    if idx < len(LADDER) and abs(LADDER[idx] - price) < 1e-9:
-        return idx
-    return bisect.bisect_left(LADDER, price)
-
-def ticks_between(a: float, b: float) -> int:
-    return tick_index(b) - tick_index(a)
+DEFAULT_PARAMS = BacktestParams(
+    min_edge=0.06,
+    min_odds=1.15,
+    max_odds=4.00,
+    stop_loss_ticks=4,
+    target_profit_ticks=3,
+    max_hold_seconds=60,
+    edge_gone_threshold=0.02,
+    commission_rate=0.05,
+    stake=10.0,
+    min_net_profit=0.0,
+)
 
 
 # -----------------------------------------------------------------------
@@ -94,8 +62,9 @@ def parse_betfair_historical(path: Path) -> dict[str, list[dict]]:
     Each tick: {"ts": epoch_seconds, "runners": {sel_id: {"back": x, "lay": y}}}
     """
     markets: dict[str, list[dict]] = defaultdict(list)
-    # Current best prices per market per runner (delta accumulator)
-    state: dict[str, dict[int, dict[str, float]]] = defaultdict(lambda: defaultdict(lambda: {"back": 0, "lay": 0}))
+    state: dict[str, dict[int, dict[str, float]]] = defaultdict(
+        lambda: defaultdict(lambda: {"back": 0, "lay": 0})
+    )
 
     lines = _read_lines(path)
     for line in lines:
@@ -107,11 +76,10 @@ def parse_betfair_historical(path: Path) -> dict[str, list[dict]]:
         except json.JSONDecodeError:
             continue
 
-        op = msg.get("op", "")
-        if op != "mcm":
+        if msg.get("op", "") != "mcm":
             continue
 
-        pt = msg.get("pt", 0)  # publish time in epoch milliseconds
+        pt = msg.get("pt", 0)
         ts = pt / 1000.0 if pt else 0
 
         for mc in msg.get("mc", []):
@@ -131,28 +99,22 @@ def parse_betfair_historical(path: Path) -> dict[str, list[dict]]:
 
                 runner_state = state[market_id][sel_id]
 
-                # Update best back (atb = available to back)
                 atb = rc.get("atb", [])
                 if atb:
-                    # Best back = highest price available
                     best = max(atb, key=lambda x: x[0])
                     runner_state["back"] = best[0]
 
-                # Update best lay (atl = available to lay)
                 atl = rc.get("atl", [])
                 if atl:
-                    # Best lay = lowest price available
                     best = min(atl, key=lambda x: x[0])
                     runner_state["lay"] = best[0]
 
-                # LTP fallback
                 ltp = rc.get("ltp")
                 if ltp and runner_state["back"] == 0:
                     runner_state["back"] = ltp
                 if ltp and runner_state["lay"] == 0:
                     runner_state["lay"] = ltp
 
-            # Save snapshot if in-play and we have timestamps
             if ts > 0 and in_play:
                 snapshot = {
                     "ts": ts,
@@ -165,7 +127,6 @@ def parse_betfair_historical(path: Path) -> dict[str, list[dict]]:
                 if snapshot["runners"]:
                     markets[market_id].append(snapshot)
 
-    # Sort by timestamp
     for mid in markets:
         markets[mid].sort(key=lambda x: x["ts"])
 
@@ -195,7 +156,6 @@ def _read_lines(path: Path) -> list[str]:
         with bz2.open(str(path), "rt", encoding="utf-8") as f:
             return f.readlines()
 
-    # Plain JSON file
     with open(path, "r") as f:
         return f.readlines()
 
@@ -228,220 +188,24 @@ def load_model_tape(market_id: str | None = None) -> dict[str, list[dict]]:
     return dict(tape)
 
 
-# -----------------------------------------------------------------------
-# Find real odds at a given timestamp
-# -----------------------------------------------------------------------
-
-def find_real_odds(
-    bf_tape: list[dict],
-    target_ts: float,
-    selection_id: int,
-) -> dict[str, float] | None:
-    """Binary search for the closest Betfair tick to target_ts."""
-    if not bf_tape:
-        return None
-
-    # Binary search
-    lo, hi = 0, len(bf_tape) - 1
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if bf_tape[mid]["ts"] < target_ts:
-            lo = mid + 1
-        else:
-            hi = mid
-
-    # Check neighbours for closest
-    best_idx = lo
-    best_diff = abs(bf_tape[lo]["ts"] - target_ts)
-
-    if lo > 0:
-        diff = abs(bf_tape[lo - 1]["ts"] - target_ts)
-        if diff < best_diff:
-            best_idx = lo - 1
-            best_diff = diff
-
-    if best_diff > 5.0:  # no data within 5 seconds
-        return None
-
-    runners = bf_tape[best_idx].get("runners", {})
-    sel_key = selection_id
-    # Try both int and str keys
-    runner = runners.get(sel_key) or runners.get(str(sel_key))
-    return runner
-
-
-# -----------------------------------------------------------------------
-# Trade simulator
-# -----------------------------------------------------------------------
-
-def simulate_trades(
-    model_tape: list[dict],
-    bf_tape: list[dict],
-) -> list[dict]:
-    """Simulate trades using model decisions + real Betfair odds.
-
-    For each model tick:
-    1. Look up real Betfair odds at that timestamp
-    2. Check if edge exists with real odds
-    3. If entry signal: simulate entry and track position
-    4. Check exit conditions every tick using real odds
-    """
-    trades: list[dict] = []
-    position: dict | None = None
-
-    for model_entry in model_tape:
-        ts = model_entry["unix_ts"]
-        sel_id = model_entry["selection_id"]
-        model_odds = model_entry["model_odds_p1"]
-
-        if model_odds <= 0:
-            continue
-
-        # Get real Betfair odds at this timestamp
-        real = find_real_odds(bf_tape, ts, sel_id)
-        if real is None:
-            continue
-
-        real_back = real.get("back", 0)
-        real_lay = real.get("lay", 0)
-
-        if real_back <= 0 or real_lay <= 0:
-            continue
-
-        # --- Position monitoring ---
-        if position is not None:
-            hold_time = ts - position["entry_ts"]
-
-            # Current exit price (opposite side)
-            if position["side"] == "BACK":
-                exit_price = real_lay  # lay to close
-            else:
-                exit_price = real_back  # back to close
-
-            # Check exit conditions
-            exit_reason = None
-
-            # Stop loss: 4 ticks against
-            # BACK: we profit when odds DROP (lay cheaper). Against = odds RISE.
-            # LAY: we profit when odds RISE (back cheaper). Against = odds DROP.
-            if position["side"] == "BACK":
-                ticks_against = max(0, ticks_between(position["entry_price"], exit_price))
-                ticks_for = max(0, ticks_between(exit_price, position["entry_price"]))
-            else:
-                ticks_against = max(0, ticks_between(exit_price, position["entry_price"]))
-                ticks_for = max(0, ticks_between(position["entry_price"], exit_price))
-
-            if ticks_against >= STOP_LOSS_TICKS:
-                exit_reason = "stop_loss"
-
-            if not exit_reason and ticks_for >= TARGET_PROFIT_TICKS:
-                exit_reason = "target_reached"
-
-            # Timeout
-            if not exit_reason and hold_time >= MAX_HOLD_SECONDS:
-                exit_reason = "time_exit"
-
-            # Edge gone
-            if not exit_reason:
-                current_edge = abs(real_back - model_odds) / model_odds
-                if current_edge < EDGE_GONE_THRESHOLD:
-                    exit_reason = "edge_gone"
-
-            if exit_reason:
-                # Close position
-                # BACK at entry, LAY to close: profit when exit < entry (odds dropped)
-                # LAY at entry, BACK to close: profit when exit > entry (odds rose)
-                if position["side"] == "BACK":
-                    gross = STAKE * (position["entry_price"] - exit_price) / position["entry_price"]
-                else:
-                    gross = STAKE * (exit_price - position["entry_price"]) / position["entry_price"]
-
-                commission = max(0, gross) * COMMISSION_RATE
-                net = gross - commission
-
-                trade = {
-                    "entry_ts": position["entry_ts"],
-                    "exit_ts": ts,
-                    "side": position["side"],
-                    "entry_price": position["entry_price"],
-                    "exit_price": round(exit_price, 2),
-                    "model_odds": position["model_odds"],
-                    "edge_pct": position["edge_pct"],
-                    "hold_seconds": round(hold_time, 1),
-                    "exit_reason": exit_reason,
-                    "gross_pnl": round(gross, 4),
-                    "commission": round(commission, 4),
-                    "net_pnl": round(net, 4),
-                    "stake": STAKE,
-                    "score_at_entry": position.get("score", ""),
-                    "player1": position.get("player1", ""),
-                    "player2": position.get("player2", ""),
-                    "tournament": position.get("tournament", ""),
-                }
-                trades.append(trade)
-                position = None
-
-            continue  # don't open new position while in one
-
-        # --- Entry evaluation ---
-        # Odds range check
-        if real_back < MIN_ODDS or real_back > MAX_ODDS:
-            continue
-
-        # Edge calculation using REAL odds
-        edge = abs(real_back - model_odds) / model_odds
-        if edge < MIN_EDGE:
-            continue
-
-        # Determine side
-        if real_back > model_odds:
-            side = "BACK"
-            entry_price = real_back
-        else:
-            side = "LAY"
-            entry_price = real_lay
-
-        # Check minimum profit
-        gross = STAKE * abs(entry_price - model_odds) / model_odds
-        commission = gross * COMMISSION_RATE
-        net = gross - commission
-        if net < MIN_NET_PROFIT:
-            continue
-
-        # Open position
-        position = {
-            "entry_ts": ts,
-            "entry_price": entry_price,
-            "side": side,
-            "model_odds": model_odds,
-            "edge_pct": round(edge * 100, 2),
-            "score": f"P{model_entry.get('point_score', [])} G{model_entry.get('game_score', [])} S{model_entry.get('set_score', [])}",
-            "player1": model_entry.get("player1", ""),
-            "player2": model_entry.get("player2", ""),
-            "tournament": model_entry.get("tournament", ""),
-        }
-
-    # Close any open position at end of data
-    if position is not None:
-        trades.append({
-            "entry_ts": position["entry_ts"],
-            "exit_ts": model_tape[-1]["unix_ts"] if model_tape else 0,
-            "side": position["side"],
-            "entry_price": position["entry_price"],
-            "exit_price": position["entry_price"],  # flat
-            "model_odds": position["model_odds"],
-            "edge_pct": position["edge_pct"],
-            "hold_seconds": 0,
-            "exit_reason": "data_end",
-            "gross_pnl": 0, "commission": 0, "net_pnl": 0,
-            "stake": STAKE,
-            "score_at_entry": position.get("score", ""),
-            "player1": position.get("player1", ""),
-            "player2": position.get("player2", ""),
-            "tournament": position.get("tournament", ""),
+def _enrich_trades(trades: list[dict], model_tape: list[dict]) -> list[dict]:
+    """Add player/tournament metadata from model tape entries."""
+    by_ts = {e["unix_ts"]: e for e in model_tape}
+    enriched = []
+    for t in trades:
+        entry = by_ts.get(t["entry_ts"], {})
+        enriched.append({
+            **t,
+            "score_at_entry": (
+                f"P{entry.get('point_score', [])} "
+                f"G{entry.get('game_score', [])} "
+                f"S{entry.get('set_score', [])}"
+            ),
+            "player1": entry.get("player1", ""),
+            "player2": entry.get("player2", ""),
+            "tournament": entry.get("tournament", ""),
         })
-
-    return trades
+    return enriched
 
 
 # -----------------------------------------------------------------------
@@ -493,7 +257,6 @@ def print_report(trades: list[dict], market_id: str) -> None:
     print(f"  Net P&L:         £{total_pnl:+.2f}")
     print(f"  Avg hold time:   {avg_hold:.1f}s")
 
-    # Exit reason breakdown
     reasons: dict[str, int] = {}
     for t in trades:
         r = t["exit_reason"]
@@ -502,7 +265,6 @@ def print_report(trades: list[dict], market_id: str) -> None:
     for r, count in sorted(reasons.items(), key=lambda x: -x[1]):
         print(f"    {r:>15}: {count}")
 
-    # Edge bucket analysis
     print(f"\n  By edge size:")
     for lo, hi in [(6, 8), (8, 10), (10, 15), (15, 100)]:
         bucket = [t for t in trades if lo <= t["edge_pct"] < hi]
@@ -512,7 +274,6 @@ def print_report(trades: list[dict], market_id: str) -> None:
             label = f"{lo}-{hi}%" if hi < 100 else f"{lo}%+"
             print(f"    {label:>8}: {len(bucket)} trades, {bwr:.0f}% win, avg £{bavg:+.3f}")
 
-    # Verdict
     print(f"\n{'=' * 80}")
     if n >= 5 and wr > 55 and total_pnl > 0:
         print("VERDICT: Edge confirmed with real odds. Strategy looks viable.")
@@ -542,7 +303,6 @@ def main() -> None:
 
     hist_path = Path(args.historical_path)
 
-    # Collect files to process
     if hist_path.is_dir():
         files = sorted(hist_path.glob("*.bz2"))
         if not files:
@@ -553,7 +313,6 @@ def main() -> None:
     else:
         files = [hist_path]
 
-    # Load model tape
     model_tape = load_model_tape(args.market)
     print(f"Model tape: {sum(len(v) for v in model_tape.values())} entries "
           f"across {len(model_tape)} markets")
@@ -577,11 +336,13 @@ def main() -> None:
             print(f"    Model ticks: {len(model_tape[market_id])}")
             print(f"    Betfair ticks: {len(bf_tape)}")
 
-            trades = simulate_trades(model_tape[market_id], bf_tape)
+            raw_trades = simulate_trades(
+                model_tape[market_id], bf_tape, DEFAULT_PARAMS,
+            )
+            trades = _enrich_trades(raw_trades, model_tape[market_id])
             all_trades.extend(trades)
             print_report(trades, market_id)
 
-    # Overall summary if multiple markets
     if len(all_trades) > 0 and len(set(t.get("tournament", "") for t in all_trades)) > 0:
         print(f"\n\n{'=' * 80}")
         print(f"OVERALL SUMMARY — {len(all_trades)} trades across all markets")

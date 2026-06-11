@@ -10,6 +10,7 @@ import logging
 from .config import Config
 from .models import MarketState, MarketStatus, ScoreState
 from .ticks import spread_in_ticks
+from .tournament import is_itf_tournament
 
 log = logging.getLogger(__name__)
 
@@ -97,9 +98,7 @@ class MarketFilter:
 
     def _min_service_games(self, tournament: str) -> int:
         """ITF matches need fewer service games; use tighter edge elsewhere."""
-        t = tournament.lower()
-        itf_keywords = ("m15", "m25", "w15", "w25", "w35", "w50", "w60", "w75", "w100", "itf")
-        if any(k in t for k in itf_keywords):
+        if is_itf_tournament(tournament):
             return max(4, self.config.min_service_games - 4)
         return self.config.min_service_games
 

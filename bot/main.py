@@ -19,6 +19,7 @@ import signal
 import sys
 from datetime import datetime, timezone
 
+from .alert_log import alert_buffer
 from .alerts import AlertSystem
 from .betfair_client import BetfairClient, PaperBetfairClient
 from .config import Config
@@ -119,6 +120,8 @@ class Bot:
             self.config,
             self.client.session_token,
             on_market_update=self._on_market_update,
+            on_disconnect=self._on_stream_disconnect,
+            on_reconnect=self._on_stream_reconnect,
         )
         if isinstance(self.client, PaperBetfairClient):
             self.client.set_markets(self.stream.markets)
@@ -241,7 +244,20 @@ class Bot:
         await self.trade_logger.log_trade(pos, exit_odds, net_profit, reason)
 
     async def _on_alert(self, level: str, message: str) -> None:
+        alert_buffer.add(level, message, source="bot")
         await self.alerts.send(level, message)
+
+    async def _on_stream_disconnect(self) -> None:
+        msg = "Betfair stream disconnected — reconnecting"
+        log.warning(msg)
+        alert_buffer.add("warning", msg, source="stream")
+        await self.alerts.send("warning", msg)
+
+    async def _on_stream_reconnect(self) -> None:
+        msg = "Betfair stream reconnected"
+        log.info(msg)
+        alert_buffer.add("info", msg, source="stream")
+        await self.alerts.send("info", msg)
 
     # ------------------------------------------------------------------
     # Background loops

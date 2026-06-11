@@ -94,11 +94,16 @@ class PositionTracker:
         bet_id = report.get("betId", "")
         matched = report.get("sizeMatched", 0)
 
+        fill_price = report.get("averagePriceMatched", price) if matched > 0 else price
+        slip_ticks = ticks_between(price, fill_price) if matched > 0 else 0
+
         pos = Position(
             market_id=market_id,
             selection_id=selection_id,
             side=side,
-            entry_odds=price,
+            entry_odds=fill_price if matched > 0 else price,
+            signal_price=price,
+            fill_price=fill_price if matched > 0 else 0.0,
             stake=round(matched, 2) if matched > 0 else stake,
             model_odds_at_entry=model_odds,
             market_odds_at_entry=market_odds,
@@ -114,8 +119,11 @@ class PositionTracker:
         if matched >= stake * 0.99:
             # Fully filled
             self.positions[market_id] = pos
-            log.info("Entry filled: %s %s @ %.2f (£%.2f) on %s",
-                     side.value, selection_id, price, pos.stake, market_id)
+            log.info(
+                "Entry filled: %s %s @ %.2f (signal %.2f, %d ticks slip) £%.2f on %s",
+                side.value, selection_id, pos.entry_odds, price, slip_ticks,
+                pos.stake, market_id,
+            )
         elif matched > 0:
             # Partially filled — cancel remainder, keep filled portion
             await self._cancel_order(market_id, bet_id)

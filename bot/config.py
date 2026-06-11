@@ -46,6 +46,7 @@ class Config:
     # --- Trading constants ---
     min_edge: float = 0.06  # 6%
     max_edge: float = 0.15  # 15% — reject trades where model wildly disagrees with market
+    itf_max_edge: float = 0.10  # 10% cap for thin ITF matches (<8 service games)
     min_net_profit: float = 0.38  # £0.38 live floor
     paper_min_net_profit: float = 0.01  # allow validation trades in paper mode
     commission_rate: float = 0.05  # 5%

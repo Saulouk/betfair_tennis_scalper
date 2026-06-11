@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .alert_log import alert_buffer
 from .probability import calculate_player1_win_prob
 
 if TYPE_CHECKING:
@@ -149,6 +150,7 @@ class BotStatePublisher:
                     1 for s in bot.goalserve.scores.values() if s.betfair_market_id
                 ),
             },
+            "recent_alerts": alert_buffer.recent(10),
         }
 
     @staticmethod
